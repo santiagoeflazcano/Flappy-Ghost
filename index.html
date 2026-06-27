@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Flappy Ghost 👻</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #0d0d2b;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      font-family: 'Segoe UI', sans-serif;
+      color: #fff;
+      overflow: hidden;
+    }
+
+    h1 {
+      font-size: 1.8rem;
+      margin-bottom: 8px;
+      letter-spacing: 2px;
+      color: #c9b1ff;
+      text-shadow: 0 0 12px #7e4fff;
+    }
+
+    #scores {
+      display: flex;
+      gap: 32px;
+      margin-bottom: 12px;
+      font-size: 1rem;
+    }
+
+    #scores span { color: #c9b1ff; }
+    #scores b   { color: #fff; font-size: 1.2rem; }
+
+    #gameCanvas {
+      border: 3px solid #5533aa;
+      border-radius: 12px;
+      box-shadow: 0 0 40px #5533aaaa;
+      display: block;
+    }
+
+    #overlay {
+      position: absolute;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      pointer-events: none;
+    }
+
+    #overlay.hidden { display: none; }
+
+    #overlay h2 {
+      font-size: 2.2rem;
+      color: #fff;
+      text-shadow: 0 0 16px #aa66ff;
+    }
+
+    #overlay p {
+      font-size: 1rem;
+      color: #c9b1ff;
+    }
+
+    #startBtn {
+      padding: 12px 36px;
+      font-size: 1.1rem;
+      background: #5533aa;
+      color: #fff;
+      border: none;
+      border-radius: 30px;
+      cursor: pointer;
+      box-shadow: 0 0 16px #7e4fff;
+      transition: background 0.2s, transform 0.1s;
+      pointer-events: all;
+    }
+
+    #startBtn:hover  { background: #7e4fff; transform: scale(1.05); }
+    #startBtn:active { transform: scale(0.97); }
+  </style>
+</head>
+<body>
+
+  <h1>👻 Flappy Ghost</h1>
+
+  <div id="scores">
+    <div><span>Puntaje: </span><b id="scoreDisplay">0</b></div>
+    <div><span>Récord: </span><b id="bestDisplay">0</b></div>
+  </div>
+
+  <div style="position:relative;">
+    <canvas id="gameCanvas" width="400" height="550"></canvas>
+    <div id="overlay">
+      <h2 id="overlayTitle">👻 Flappy Ghost</h2>
+      <p id="overlayMsg">Presioná Espacio, Click o Tap para volar</p>
+      <button id="startBtn">¡Jugar!</button>
+    </div>
+  </div>
+
+  <script>
+    const canvas  = document.getElementById('gameCanvas');
+    const ctx     = canvas.getContext('2d');
+    const overlay = document.getElementById('overlay');
+    const startBtn         = document.getElementById('startBtn');
+    const scoreDisplay     = document.getElementById('scoreDisplay');
+    const bestDisplay      = document.getElementById('bestDisplay');
+    const overlayTitle     = document.getElementById('overlayTitle');
+    const overlayMsg       = document.getElementById('overlayMsg');
+
+    const W = canvas.width;
+    const H = canvas.height;
+
+    // ── CONFIG ──────────────────────────────────────────
+    const GRAVITY    = 0.38;
+    const FLAP_POWER = -7.2;
+    const PIPE_WIDTH = 58;
+    const PIPE_GAP   = 155;
+    const PIPE_SPEED = 2.6;
+
+    // ── STATE ────────────────────────────────────────────
+    let ghost, pipes, score, best, raf, state;
+    // state: 'idle' | 'playing' | 'dead'
+
+    best = parseInt(localStorage.getItem('flappyGhostBest') || '0');
+    bestDisplay.textContent = best;
+
+    // ── GHOST ─────────────────────────────────────────────
+    function resetGhost() {
+      ghost = { x: 90, y: H / 2 - 20, vy: 0, r: 22, flap: 0 };
+    }
+
+    function flap() {
+      if (state === 'dead') return;
+      if (state === 'idle') startGame();
+      ghost.vy  = FLAP_POWER;
+      ghost.flap = 8;
+    }
+
+    // ── PIPES ─────────────────────────────────────────────
+    function spawnPipe() {
+      const minTop = 60;
+      const maxTop = H - PIPE_GAP - 60;
+      const topH   = Math.random() * (maxTop - minTop) + minTop;
+      pipes.push({ x: W + 10, topH, scored: false });
+    }
+
+    // ── DRAWING ───────────────────────────────────────────
+
+    // starfield (generated once)
+    const STARS = Array.from({ length: 80 }, () => ({
+      x: Math.random() * W,
+      y: Math.random() * H,
+      r: Math.random() * 1.5 + 0.3,
+      a: Math.random()
+    }));
+
+    function drawBackground() {
+      const grad = ctx.createLinearGradient(0, 0, 0, H);
+      grad.addColorStop(0, '#0d0d2b');
+      grad.addColorStop(1, '#1a0a3d');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, W, H);
+
+      STARS.forEach(s => {
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(255,255,255,${s.a})`;
+        ctx.fill();
+      });
+    }
+
+    function drawPipe(p) {
+      ctx.shadowColor = '#7e4fff';
+      ctx.shadowBlur  = 14;
+
+      const grd = ctx.createLinearGradient(p.x, 0, p.x + PIPE_WIDTH, 0);
+      grd.addColorStop(0,   '#3a1a7a');
+      grd.addColorStop(0.4, '#6633cc');
+      grd.addColorStop(1,   '#3a1a7a');
+      ctx.fillStyle   = grd;
+      ctx.strokeStyle = '#aa77ff';
+      ctx.lineWidth   = 2;
+
+      // top pipe
+      ctx.beginPath();
+      ctx.roundRect(p.x, 0, PIPE_WIDTH, p.topH, [0, 0, 8, 8]);
+      ctx.fill(); ctx.stroke();
+
+      // bottom pipe
+      const botY = p.topH + PIPE_GAP;
+      ctx.beginPath();
+      ctx.roundRect(p.x, botY, PIPE_WIDTH, H - botY, [8, 8, 0, 0]);
+      ctx.fill(); ctx.stroke();
+
+      ctx.shadowBlur = 0;
+    }
+
+    function drawGhost() {
+      const { x, r, flap } = ghost;
+      const bob = state === 'playing' ? 0 : Math.sin(Date.now() / 200) * 2;
+      const y   = ghost.y + bob;
+
+      ctx.shadowColor = '#cc99ff';
+      ctx.shadowBlur  = 20;
+      ctx.fillStyle   = state === 'dead' ? '#ff6688' : '#e8d5ff';
+
+      const btm = y + r + 6;
+
+      // ghost body path
+      ctx.beginPath();
+      ctx.arc(x, y, r, Math.PI, 0, false);
+      ctx.lineTo(x + r, btm);
+
+      const bumpW = (r * 2) / 3;
+      ctx.quadraticCurveTo(x + r - bumpW * 0.5, btm + 10, x + r - bumpW, btm);
+      ctx.quadraticCurveTo(x      + bumpW * 0.5, btm + 10, x,            btm);
+      ctx.quadraticCurveTo(x - r + bumpW * 0.5,  btm + 10, x - r + bumpW, btm);
+      ctx.quadraticCurveTo(x - r + bumpW * 0.5,  btm + 10, x - r,         btm);
+      ctx.lineTo(x - r, y);
+      ctx.closePath();
+      ctx.fill();
+
+      // eyes
+      ctx.shadowBlur  = 0;
+      ctx.fillStyle   = '#2a0060';
+      ctx.beginPath();
+      ctx.ellipse(x - 8, y - 4, 5, flap > 0 ? 2 : 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(x + 8, y - 4, 5, flap > 0 ? 2 : 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // shine
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(x - 6,  y - 6, 2, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x + 10, y - 6, 2, 0, Math.PI * 2); ctx.fill();
+    }
+
+    function drawHUD() {
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.beginPath();
+      ctx.roundRect(W / 2 - 36, 12, 72, 36, 10);
+      ctx.fill();
+
+      ctx.fillStyle  = '#fff';
+      ctx.font       = 'bold 24px Segoe UI';
+      ctx.textAlign  = 'center';
+      ctx.fillText(score, W / 2, 38);
+    }
+
+    // ── COLLISION ─────────────────────────────────────────
+    function collides(p) {
+      const left  = ghost.x - ghost.r + 6;
+      const right = ghost.x + ghost.r - 6;
+      const top   = ghost.y - ghost.r + 4;
+      const bot   = ghost.y + ghost.r + 4;
+
+      if (right < p.x || left > p.x + PIPE_WIDTH) return false;
+      if (top < p.topH) return true;
+      if (bot > p.topH + PIPE_GAP) return true;
+      return false;
+    }
+
+    // ── GAME LOOP ─────────────────────────────────────────
+    let frameCount = 0;
+
+    function loop() {
+      raf = requestAnimationFrame(loop);
+      frameCount++;
+
+      drawBackground();
+
+      if (state === 'playing') {
+        ghost.vy += GRAVITY;
+        ghost.y  += ghost.vy;
+        if (ghost.flap > 0) ghost.flap--;
+
+        // spawn pipes every ~88 frames
+        if (frameCount % 88 === 0) spawnPipe();
+
+        for (let i = pipes.length - 1; i >= 0; i--) {
+          pipes[i].x -= PIPE_SPEED;
+
+          if (!pipes[i].scored && pipes[i].x + PIPE_WIDTH < ghost.x) {
+            pipes[i].scored = true;
+            score++;
+            scoreDisplay.textContent = score;
+          }
+
+          if (pipes[i].x + PIPE_WIDTH < 0) { pipes.splice(i, 1); continue; }
+          if (collides(pipes[i])) { die(); return; }
+        }
+
+        if (ghost.y + ghost.r + 6 >= H || ghost.y - ghost.r <= 0) { die(); return; }
+      }
+
+      pipes.forEach(drawPipe);
+      drawGhost();
+      if (state === 'playing') drawHUD();
+    }
+
+    // ── GAME CONTROL ──────────────────────────────────────
+    function startGame() {
+      state      = 'playing';
+      score      = 0;
+      pipes      = [];
+      frameCount = 0;
+      scoreDisplay.textContent = 0;
+      resetGhost();
+      overlay.classList.add('hidden');
+    }
+
+    function die() {
+      state = 'dead';
+
+      if (score > best) {
+        best = score;
+        localStorage.setItem('flappyGhostBest', best);
+        bestDisplay.textContent = best;
+      }
+
+      overlayTitle.textContent = '💀 Game Over';
+      overlayMsg.textContent   = `Puntaje: ${score}  ·  Récord: ${best}`;
+      startBtn.textContent     = 'Intentar de nuevo';
+      overlay.classList.remove('hidden');
+    }
+
+    function init() {
+      state      = 'idle';
+      score      = 0;
+      pipes      = [];
+      frameCount = 0;
+      resetGhost();
+      overlayTitle.textContent = '👻 Flappy Ghost';
+      overlayMsg.textContent   = 'Espacio · Click · Tap para volar';
+      startBtn.textContent     = '¡Jugar!';
+      overlay.classList.remove('hidden');
+    }
+
+    // ── INPUT ─────────────────────────────────────────────
+    document.addEventListener('keydown', e => {
+      if (e.code === 'Space' || e.code === 'ArrowUp') {
+        e.preventDefault();
+        flap();
+      }
+    });
+
+    canvas.addEventListener('click', flap);
+    canvas.addEventListener('touchstart', e => { e.preventDefault(); flap(); }, { passive: false });
+    startBtn.addEventListener('click', e => { e.stopPropagation(); startGame(); });
+
+    // ── KICK OFF ──────────────────────────────────────────
+    bestDisplay.textContent = best;
+    init();
+    loop();
+  </script>
+</body>
+</html>
